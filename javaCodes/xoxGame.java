@@ -62,8 +62,8 @@ public class xoxGame{
         }
         
        
-        int rndX=rnd.nextInt(2);
-        int rndY=rnd.nextInt(2);
+        int rndX=rnd.nextInt(3);
+        int rndY=rnd.nextInt(3);
         while(!mat[rndX][rndY].equals("_")){
             rndX = rnd.nextInt(3);
             rndY = rnd.nextInt(3);
