@@ -1,11 +1,27 @@
 import ctypes
 from ctypes import wintypes
 import struct
+import subprocess
+import csv
+import io
+import os
+from collections import defaultdict
 
 # Windows API sabitleri
-PROCESS_ALL_ACCESS = 0x1F0FFF
+PROCESS_VM_READ = 0x0010
+PROCESS_VM_WRITE = 0x0020
+PROCESS_VM_OPERATION = 0x0008
+PROCESS_QUERY_INFORMATION = 0x0400
+ACCESS_RIGHTS = (
+    PROCESS_VM_READ
+    | PROCESS_VM_WRITE
+    | PROCESS_VM_OPERATION
+    | PROCESS_QUERY_INFORMATION
+)
+
 MEM_COMMIT = 0x1000
 PAGE_READWRITE = 0x04
+
 
 class MEMORY_BASIC_INFORMATION(ctypes.Structure):
     _fields_ = [
@@ -18,116 +34,185 @@ class MEMORY_BASIC_INFORMATION(ctypes.Structure):
         ("Type", wintypes.DWORD),
     ]
 
+
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
-# 64-bit adreslerin bozulmaması için argüman tiplerini tanımlıyoruz
 kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.OpenProcess.restype = wintypes.HANDLE
 
-kernel32.VirtualQueryEx.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(MEMORY_BASIC_INFORMATION), ctypes.c_size_t]
+kernel32.VirtualQueryEx.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    ctypes.POINTER(MEMORY_BASIC_INFORMATION),
+    ctypes.c_size_t,
+]
 kernel32.VirtualQueryEx.restype = ctypes.c_size_t
 
-kernel32.ReadProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+kernel32.ReadProcessMemory.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_size_t),
+]
 kernel32.ReadProcessMemory.restype = wintypes.BOOL
 
-kernel32.WriteProcessMemory.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+kernel32.WriteProcessMemory.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.POINTER(ctypes.c_size_t),
+]
 kernel32.WriteProcessMemory.restype = wintypes.BOOL
 
 
-def first_scan(process_handle, target_val):
-    """Tüm yazılabilir RAM bloklarını tarar ve target_val içeren adresleri döndürür."""
-    target_bytes = struct.pack("<i", target_val)  # 4 baytlık little-endian int
-    found_addresses = []
+def get_all_processes():
+    """Çalışan tüm (isim, pid) çiftlerini döndürür."""
+    output = subprocess.check_output("tasklist /FO CSV /NH", shell=True).decode(
+        "cp1254", errors="ignore"
+    )
+    processes = []
+    my_pid = os.getpid()
+    for row in csv.reader(io.StringIO(output)):
+        if len(row) >= 2:
+            name, pid = row[0], int(row[1])
+            if pid not in (0, 4, my_pid):  # Sistem ve kendi sürecimizi atla
+                processes.append((name, pid))
+    return processes
 
+
+def scan_process(handle, target_bytes):
+    """Tek bir sürecin yazılabilir RAM alanını tarar."""
+    found = []
     address = 0
     mbi = MEMORY_BASIC_INFORMATION()
     bytes_read = ctypes.c_size_t()
-
-    # 64-bit Windows kullanıcı alanı bellek sınırı
     max_address = 0x7FFFFFFFFFFF
 
     while address < max_address:
-        result = kernel32.VirtualQueryEx(process_handle, ctypes.c_void_p(address), ctypes.byref(mbi), ctypes.sizeof(mbi))
-        if result == 0:
+        if (
+            kernel32.VirtualQueryEx(
+                handle, ctypes.c_void_p(address), ctypes.byref(mbi), ctypes.sizeof(mbi)
+            )
+            == 0
+        ):
             break
 
-        # Sadece aktif (MEM_COMMIT) ve okunup yazılabilir (PAGE_READWRITE) bölgeleri tara
+        base_addr = mbi.BaseAddress or 0
+
         if mbi.State == MEM_COMMIT and mbi.Protect == PAGE_READWRITE:
             buffer = ctypes.create_string_buffer(mbi.RegionSize)
-            if kernel32.ReadProcessMemory(process_handle, ctypes.c_void_p(mbi.BaseAddress), buffer, mbi.RegionSize, ctypes.byref(bytes_read)):
-                data = buffer.raw[:bytes_read.value]
+            if kernel32.ReadProcessMemory(
+                handle,
+                ctypes.c_void_p(base_addr),
+                buffer,
+                mbi.RegionSize,
+                ctypes.byref(bytes_read),
+            ):
+                data = buffer.raw[: bytes_read.value]
                 offset = 0
                 while True:
                     idx = data.find(target_bytes, offset)
                     if idx == -1:
                         break
-                    found_addresses.append(mbi.BaseAddress + idx)
-                    offset = idx + 4  # 4 baytlık hizalama
+                    found.append(base_addr + idx)
+                    offset = idx + 4
 
-        address = mbi.BaseAddress + mbi.RegionSize
+        address = base_addr + mbi.RegionSize
 
-    return found_addresses
+    return found
 
 
-def next_scan(process_handle, addresses, new_val):
-    """Önceki taramada bulunan adresleri tekrar okuyup yeni değere göre eler."""
+def first_scan_all(target_val):
+    """Erişilebilen tüm süreçlerde ilk taramayı yapar."""
+    target_bytes = struct.pack("<i", target_val)
+    results = []  # (pid, proc_name, address) listesi
+    processes = get_all_processes()
+
+    for name, pid in processes:
+        handle = kernel32.OpenProcess(ACCESS_RIGHTS, False, pid)
+        if not handle:
+            continue
+        try:
+            addrs = scan_process(handle, target_bytes)
+            for addr in addrs:
+                results.append((pid, name, addr))
+        finally:
+            kernel32.CloseHandle(handle)
+
+    return results
+
+
+def next_scan_all(results, new_val):
+    """Sadece önceki taramada eşleşen (pid, adres) çiftlerini tekrar kontrol eder."""
     target_bytes = struct.pack("<i", new_val)
+    grouped = defaultdict(list)
+    for pid, name, addr in results:
+        grouped[(pid, name)].append(addr)
+
     remaining = []
     buffer = ctypes.create_string_buffer(4)
     bytes_read = ctypes.c_size_t()
 
-    for addr in addresses:
-        if kernel32.ReadProcessMemory(process_handle, ctypes.c_void_p(addr), buffer, 4, ctypes.byref(bytes_read)):
-            if buffer.raw == target_bytes:
-                remaining.append(addr)
+    for (pid, name), addrs in grouped.items():
+        handle = kernel32.OpenProcess(ACCESS_RIGHTS, False, pid)
+        if not handle:
+            continue
+        try:
+            for addr in addrs:
+                if kernel32.ReadProcessMemory(
+                    handle, ctypes.c_void_p(addr), buffer, 4, ctypes.byref(bytes_read)
+                ):
+                    if buffer.raw == target_bytes:
+                        remaining.append((pid, name, addr))
+        finally:
+            kernel32.CloseHandle(handle)
 
     return remaining
 
 
-def write_value(process_handle, addr, new_val):
-    """Belirtilen RAM adresine yeni 4 baytlık tam sayıyı yazar."""
-    data = struct.pack("<i", new_val)
-    bytes_written = ctypes.c_size_t()
-    return kernel32.WriteProcessMemory(process_handle, ctypes.c_void_p(addr), data, 4, ctypes.byref(bytes_written))
+def write_value(pid, addr, new_val):
+    handle = kernel32.OpenProcess(ACCESS_RIGHTS, False, pid)
+    if not handle:
+        return False
+    try:
+        data = struct.pack("<i", new_val)
+        bytes_written = ctypes.c_size_t()
+        return bool(
+            kernel32.WriteProcessMemory(
+                handle, ctypes.c_void_p(addr), data, 4, ctypes.byref(bytes_written)
+            )
+        )
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 if __name__ == "__main__":
-    pid = int(input("Hedef programın PID numarasını girin: "))
-    handle = kernel32.OpenProcess(PROCESS_ALL_ACCESS, False, pid)
-
-    if not handle:
-        print("Hata: İşleme bağlanılamadı! Terminali Yönetici olarak çalıştırmayı deneyin.")
-        exit()
-
-    # 1. İlk Tarama
     val = int(input("İlk aranacak değer (örn: 30): "))
-    print("Bellek taranıyor...")
-    addresses = first_scan(handle, val)
-    print(f"Bulunan adres sayısı: {len(addresses)}")
+    print("Tüm çalışan programların belleği taranıyor (10-30 saniye sürebilir)...")
+    results = first_scan_all(val)
+    print(f"Toplam bulunan adres sayısı: {len(results)}")
 
-    # 2. Eleme Döngüsü (Next Scan)
-    while len(addresses) > 1:
-        val = int(input("\nHedef programda değeri değiştirin ve yeni değeri girin: "))
-        addresses = next_scan(handle, addresses, val)
-        print(f"Kalan adres sayısı: {len(addresses)}")
-        if len(addresses) <= 10:
-            for i, addr in enumerate(addresses):
-                print(f"  [{i}] {hex(addr)}")
+    while len(results) > 1:
+        val = int(input("\nDeğeri değiştirin ve yeni değeri girin: "))
+        results = next_scan_all(results, val)
+        print(f"Kalan adres sayısı: {len(results)}")
+        if len(results) <= 10:
+            for i, (pid, name, addr) in enumerate(results):
+                print(f"  [{i}] {name} (PID: {pid}) -> {hex(addr)}")
 
-    if not addresses:
+    if not results:
         print("Hiç adres kalmadı.")
     else:
-        target_addr = addresses[0]
-        print(f"\nADRES BULUNDU: {hex(target_addr)}")
+        pid, name, target_addr = results[0]
+        print(f"\nBULUNDU -> Program: {name} (PID: {pid}) | Adres: {hex(target_addr)}")
 
-        # 3. Manuel Değer Yazma
         while True:
-            new_val = input("Bu adrese yazmak istediğiniz yeni değer (çıkış için 'q'): ")
+            new_val = input("Yazmak istediğiniz yeni değer (çıkış için 'q'): ")
             if new_val.lower() == "q":
                 break
-            if write_value(handle, target_addr, int(new_val)):
-                print(f"{hex(target_addr)} adresine {new_val} yazıldı! Hedef programda 1'e basıp kontrol et.")
+            if write_value(pid, target_addr, int(new_val)):
+                print(f"{hex(target_addr)} adresine {new_val} yazıldı!")
             else:
                 print("Yazma başarısız oldu.")
-
-    kernel32.CloseHandle(handle)

@@ -15,9 +15,10 @@ public class uploadDatatoRam {
             System.out.print("0 ile azalt - 1 ile yazdir: ");
             int inVal = scanner.nextInt();
 
-            if (inVal == 0)
+            if (inVal == 0){
                 value--;
-             else if (inVal == 1) 
+                System.out.println("Guncel Deger: " + value);
+            }else if (inVal == 1) 
                 System.out.println("Guncel Deger: " + value);
         }
     }catch (Exception e) {
