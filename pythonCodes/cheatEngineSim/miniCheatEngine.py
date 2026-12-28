@@ -69,9 +69,11 @@ kernel32.WriteProcessMemory.restype = wintypes.BOOL
 
 def get_all_processes():
     """Çalışan tüm (isim, pid) çiftlerini döndürür."""
-    output = subprocess.check_output("tasklist /FO CSV /NH", shell=True).decode(
-        "cp1254", errors="ignore"
-    )
+    output = subprocess.check_output(
+        "tasklist /FO CSV /NH",
+        shell=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).decode("cp1254", errors="ignore")
     processes = []
     my_pid = os.getpid()
     for row in csv.reader(io.StringIO(output)):
