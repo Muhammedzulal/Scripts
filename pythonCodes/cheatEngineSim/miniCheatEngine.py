@@ -123,7 +123,7 @@ def scan_process(handle, target_bytes):
 
     return found
 
-
+#! TARAYICI
 def first_scan_all(target_val):
     """Erişilebilen tüm süreçlerde ilk taramayı yapar."""
     target_bytes = struct.pack("<i", target_val)
@@ -143,7 +143,7 @@ def first_scan_all(target_val):
 
     return results
 
-
+#! TARAMA
 def next_scan_all(results, new_val):
     """Sadece önceki taramada eşleşen (pid, adres) çiftlerini tekrar kontrol eder."""
     target_bytes = struct.pack("<i", new_val)
@@ -171,7 +171,7 @@ def next_scan_all(results, new_val):
 
     return remaining
 
-
+#! YAZMA
 def write_value(pid, addr, new_val):
     handle = kernel32.OpenProcess(ACCESS_RIGHTS, False, pid)
     if not handle:
@@ -187,7 +187,7 @@ def write_value(pid, addr, new_val):
     finally:
         kernel32.CloseHandle(handle)
 
-
+#! MAIN
 if __name__ == "__main__":
     val = int(input("İlk aranacak değer (örn: 30): "))
     print("Tüm çalışan programların belleği taranıyor (10-30 saniye sürebilir)...")
@@ -195,24 +195,39 @@ if __name__ == "__main__":
     print(f"Toplam bulunan adres sayısı: {len(results)}")
 
     while len(results) > 1:
-        val = int(input("\nDeğeri değiştirin ve yeni değeri girin: "))
-        results = next_scan_all(results, val)
-        print(f"Kalan adres sayısı: {len(results)}")
-        if len(results) <= 10:
+        if len(results) < 10:
             for i, (pid, name, addr) in enumerate(results):
                 print(f"  [{i}] {name} (PID: {pid}) -> {hex(addr)}")
+            giris = input("\nYeni değeri girin (adres seçip yazmak için 's'): ")
+            if giris.lower() == "s":
+                break
+        else:
+            giris = input("\nDeğeri değiştirin ve yeni değeri girin: ")
+
+        results = next_scan_all(results, int(giris))
+        print(f"Kalan adres sayısı: {len(results)}")
 
     if not results:
         print("Hiç adres kalmadı.")
     else:
-        pid, name, target_addr = results[0]
-        print(f"\nBULUNDU -> Program: {name} (PID: {pid}) | Adres: {hex(target_addr)}")
-
         while True:
-            new_val = input("Yazmak istediğiniz yeni değer (çıkış için 'q'): ")
-            if new_val.lower() == "q":
+            print("\n--- Mevcut Adresler ---")
+            for i, (pid, name, addr) in enumerate(results):
+                print(f"  [{i}] {name} (PID: {pid}) -> {hex(addr)}")
+
+            secim = input("Yazmak istediğiniz index (çıkış için 'q'): ")
+            if secim.lower() == "q":
                 break
-            if write_value(pid, target_addr, int(new_val)):
+
+            idx = int(secim)
+            if not (0 <= idx < len(results)):
+                print("Geçersiz index!")
+                continue
+
+            pid, name, target_addr = results[idx]
+            new_val = int(input(f"[{idx}] {hex(target_addr)} adresine yazılacak yeni değer: "))
+
+            if write_value(pid, target_addr, new_val):
                 print(f"{hex(target_addr)} adresine {new_val} yazıldı!")
             else:
                 print("Yazma başarısız oldu.")
