@@ -33,6 +33,8 @@ public class Tetris {
     private static final String CLEAR = ESC + "2J" + HOME;
     private static final String HIDE_CURSOR = ESC + "?25l";
     private static final String SHOW_CURSOR = ESC + "?25h";
+    private static final String ALT_SCREEN_ON = ESC + "?1049h";
+    private static final String ALT_SCREEN_OFF = ESC + "?1049l";
     private static final String RESET = ESC + "0m";
     private static final String ERASE_EOL = ESC + "K";
     private static final String C_DIM = ESC + "40;32m";
@@ -51,7 +53,9 @@ public class Tetris {
             { { 0, -1 }, { 0, 0 }, { 0, 1 }, { 1, -1 } } // L
     };
 
+    private static final Object RENDER_LOCK = new Object();
     private static volatile boolean cleanedUp = false;
+    private static volatile boolean running = true;
     private static TerminalInput activeInput;
     private static SoundEngine activeSound;
 
@@ -1191,27 +1195,36 @@ public class Tetris {
         }
 
         sb.append("  ").append(padRight("", 19)).append("  <!====================!>").append(ERASE_EOL).append('\n');
-        sb.append("  ").append(padRight("", 19)).append("    \\/\\/\\/\\/\\/\\/\\/\\/\\/\\/  ").append(ERASE_EOL);
+        sb.append("  ").append(padRight("", 19)).append("    \\/\\/\\/\\/\\/\\/\\/\\/\\/\\/  ").append(ERASE_EOL)
+                .append(RESET);
 
-        System.out.print(sb.toString());
-        System.out.flush();
+        synchronized (RENDER_LOCK) {
+            if (cleanedUp) {
+                return;
+            }
+            System.out.print(sb.toString());
+            System.out.flush();
+        }
     }
 
     // -------------------------------------------------------------------------
     // ANA PROGRAM
     // -------------------------------------------------------------------------
     private static void cleanup() {
-        if (cleanedUp)
-            return;
-        cleanedUp = true;
-        if (activeSound != null) {
-            activeSound.close();
+        synchronized (RENDER_LOCK) {
+            if (cleanedUp)
+                return;
+            cleanedUp = true;
+            running = false;
+            if (activeSound != null) {
+                activeSound.close();
+            }
+            if (activeInput != null) {
+                activeInput.close();
+            }
+            System.out.print(RESET + CLEAR + SHOW_CURSOR + ALT_SCREEN_OFF);
+            System.out.flush();
         }
-        if (activeInput != null) {
-            activeInput.close();
-        }
-        System.out.print(SHOW_CURSOR + RESET + "\n");
-        System.out.flush();
     }
 
     public static void main(String[] args) {
@@ -1237,13 +1250,13 @@ public class Tetris {
 
         TetrisGame game = new TetrisGame(sound);
 
-        System.out.print(HIDE_CURSOR + CLEAR);
+        System.out.print(ALT_SCREEN_ON + HIDE_CURSOR + CLEAR);
         System.out.flush();
 
         double lastDrop = System.nanoTime() / 1e9;
 
         try {
-            boolean running = true;
+            running = true;
             while (running) {
                 double now = System.nanoTime() / 1e9;
 

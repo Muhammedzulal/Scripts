@@ -1,3 +1,5 @@
+package Others;
+
 import java.util.Random;
 
 public class monte_Carlo {
