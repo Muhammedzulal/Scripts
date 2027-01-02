@@ -13,8 +13,8 @@ public class eightBitMusic {
 
         // Çalmak istediğin melodiyi MusicNotes üzerinden seçebilirsin:
         //playMelody(line, MusicNotes.SARIAS_SONG);
-        //playMelody(line, MusicNotes.TETRIS);
-        playMelody(line, MusicNotes.ARKADASIM_ESSEK);
+       playMelody(line, MusicNotes.TETRIS);
+       /// playMelody(line, MusicNotes.ARKADASIM_ESSEK);
         // playMelody(line, MusicNotes.ZELDA_MAIN_THEME);
         // playMelody(line, MusicNotes.SONG_OF_STORMS);
 
